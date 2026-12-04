@@ -13,8 +13,8 @@ import {
 
 const router = express.Router();
 
-function getFullBookingByPnr(pnr) {
-  const booking = db
+async function getFullBookingByPnr(pnr) {
+  const booking = await db
     .prepare(
       `
       SELECT b.*,
@@ -38,11 +38,11 @@ function getFullBookingByPnr(pnr) {
 
   if (!booking) return null;
 
-  const passengers = db
+  const passengers = await db
     .prepare('SELECT id, name, age, gender, berth_preference, seat_number, passenger_status FROM passengers WHERE booking_id = ? ORDER BY id')
     .all(booking.id);
 
-  const payment = db
+  const payment = await db
     .prepare('SELECT id, amount, payment_method, transaction_ref, payment_status, refund_amount, created_at FROM payments WHERE booking_id = ? ORDER BY id DESC LIMIT 1')
     .get(booking.id);
 
@@ -55,7 +55,7 @@ function getFullBookingByPnr(pnr) {
 }
 
 // Create a reservation (PENDING_PAYMENT until simulated payment succeeds)
-router.post('/bookings', requireAuth, (req, res) => {
+router.post('/bookings', requireAuth, async (req, res) => {
   const { trainId, sourceCode, destCode, journeyDate, classCode, passengers } = req.body || {};
 
   if (!trainId || !sourceCode || !destCode || !journeyDate || !classCode) {
@@ -89,8 +89,8 @@ router.post('/bookings', requireAuth, (req, res) => {
   }
 
   try {
-    const pnr = withTransaction(() => {
-      const train = db.prepare('SELECT * FROM trains WHERE id = ? AND is_active = 1').get(Number(trainId));
+    const pnr = await withTransaction(async () => {
+      const train = await db.prepare('SELECT * FROM trains WHERE id = ? AND is_active = 1').get(Number(trainId));
       if (!train) {
         const err = new Error('Selected train not found or is currently inactive.');
         err.status = 404;
@@ -105,18 +105,18 @@ router.post('/bookings', requireAuth, (req, res) => {
         throw err;
       }
 
-      const srcStation = db.prepare('SELECT * FROM stations WHERE code = ?').get(String(sourceCode).toUpperCase());
-      const destStation = db.prepare('SELECT * FROM stations WHERE code = ?').get(String(destCode).toUpperCase());
+      const srcStation = await db.prepare('SELECT * FROM stations WHERE code = ?').get(String(sourceCode).toUpperCase());
+      const destStation = await db.prepare('SELECT * FROM stations WHERE code = ?').get(String(destCode).toUpperCase());
       if (!srcStation || !destStation) {
         const err = new Error('Invalid source or destination station.');
         err.status = 404;
         throw err;
       }
 
-      const s1 = db
+      const s1 = await db
         .prepare('SELECT * FROM train_stops WHERE train_id = ? AND station_id = ?')
         .get(train.id, srcStation.id);
-      const s2 = db
+      const s2 = await db
         .prepare('SELECT * FROM train_stops WHERE train_id = ? AND station_id = ?')
         .get(train.id, destStation.id);
 
@@ -126,7 +126,7 @@ router.post('/bookings', requireAuth, (req, res) => {
         throw err;
       }
 
-      const cls = db
+      const cls = await db
         .prepare('SELECT * FROM train_classes WHERE train_id = ? AND class_code = ?')
         .get(train.id, String(classCode).toUpperCase());
       if (!cls) {
@@ -136,16 +136,16 @@ router.post('/bookings', requireAuth, (req, res) => {
       }
 
       // Ensure seat_inventory row exists for this train/date/class
-      let inv = db
+      let inv = await db
         .prepare('SELECT * FROM seat_inventory WHERE train_id = ? AND journey_date = ? AND class_code = ?')
         .get(train.id, String(journeyDate), cls.class_code);
 
       if (!inv) {
-        db.prepare(
+        await db.prepare(
           'INSERT INTO seat_inventory (train_id, journey_date, class_code, available_seats, next_seat_number) VALUES (?, ?, ?, ?, 1)'
         ).run(train.id, String(journeyDate), cls.class_code, cls.total_seats);
 
-        inv = db
+        inv = await db
           .prepare('SELECT * FROM seat_inventory WHERE train_id = ? AND journey_date = ? AND class_code = ?')
           .get(train.id, String(journeyDate), cls.class_code);
       }
@@ -163,11 +163,11 @@ router.post('/bookings', requireAuth, (req, res) => {
       const totalFare = farePerPassenger * passengers.length;
 
       let generatedPnr = generatePNR();
-      while (db.prepare('SELECT id FROM bookings WHERE pnr = ?').get(generatedPnr)) {
+      while (await db.prepare('SELECT id FROM bookings WHERE pnr = ?').get(generatedPnr)) {
         generatedPnr = generatePNR();
       }
 
-      const bookingRes = db
+      const bookingRes = await db
         .prepare(
           `INSERT INTO bookings (pnr, user_id, train_id, source_station_id, dest_station_id, journey_date, class_code, total_fare, booking_status)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_PAYMENT')`
@@ -195,7 +195,7 @@ router.post('/bookings', requireAuth, (req, res) => {
       for (const p of passengers) {
         const seatLabel = formatSeatNumber(cls.class_code, seatIdx);
         seatIdx += 1;
-        insertPassenger.run(
+        await insertPassenger.run(
           bookingId,
           String(p.name).trim(),
           Number(p.age),
@@ -205,15 +205,15 @@ router.post('/bookings', requireAuth, (req, res) => {
         );
       }
 
-      db.prepare(
+      await db.prepare(
         'UPDATE seat_inventory SET available_seats = available_seats - ?, next_seat_number = ? WHERE id = ?'
       ).run(passengers.length, seatIdx, inv.id);
 
       return generatedPnr;
     });
 
-    const fullBooking = getFullBookingByPnr(pnr);
-    logSystem('INFO', 'booking', `Booking created (PENDING_PAYMENT) PNR ${pnr}`, req.user.id);
+    const fullBooking = await getFullBookingByPnr(pnr);
+    await logSystem('INFO', 'booking', `Booking created (PENDING_PAYMENT) PNR ${pnr}`, req.user.id);
     return res.status(201).json({
       message: 'Reservation initiated. Complete demonstration payment to confirm your ticket.',
       booking: fullBooking
@@ -221,14 +221,14 @@ router.post('/bookings', requireAuth, (req, res) => {
   } catch (err) {
     const status = err.status || 500;
     if (status >= 500) {
-      logSystem('ERROR', 'booking', err.message, req.user.id);
+      await logSystem('ERROR', 'booking', err.message, req.user.id);
     }
     return res.status(status).json({ error: err.message || 'Failed to create booking.' });
   }
 });
 
 // Simulated payment endpoint (supports 'SUCCESS' or 'FAIL')
-router.post('/bookings/:pnr/pay', requireAuth, (req, res) => {
+router.post('/bookings/:pnr/pay', requireAuth, async (req, res) => {
   const { pnr } = req.params;
   const { paymentMethod, simulateOutcome = 'SUCCESS' } = req.body || {};
 
@@ -238,8 +238,8 @@ router.post('/bookings/:pnr/pay', requireAuth, (req, res) => {
   }
 
   try {
-    const result = withTransaction(() => {
-      const booking = db.prepare('SELECT * FROM bookings WHERE pnr = ?').get(pnr);
+    const result = await withTransaction(async () => {
+      const booking = await db.prepare('SELECT * FROM bookings WHERE pnr = ?').get(pnr);
       if (!booking) {
         const err = new Error('Booking not found.');
         err.status = 404;
@@ -265,30 +265,30 @@ router.post('/bookings/:pnr/pay', requireAuth, (req, res) => {
       }
 
       const txnRef = generateTransactionRef();
-      const passengerCount = db
+      const passengerCount = (await db
         .prepare('SELECT COUNT(*) AS count FROM passengers WHERE booking_id = ?')
-        .get(booking.id).count;
+        .get(booking.id)).count;
 
       if (simulateOutcome === 'FAIL') {
-        db.prepare(
+        await db.prepare(
           `INSERT INTO payments (booking_id, amount, payment_method, transaction_ref, payment_status)
            VALUES (?, ?, ?, ?, 'FAILED')`
         ).run(booking.id, booking.total_fare, paymentMethod, txnRef);
 
         // If previously PENDING_PAYMENT, release the held seats back to inventory
         if (booking.booking_status === 'PENDING_PAYMENT') {
-          db.prepare(
+          await db.prepare(
             'UPDATE seat_inventory SET available_seats = available_seats + ? WHERE train_id = ? AND journey_date = ? AND class_code = ?'
           ).run(passengerCount, booking.train_id, booking.journey_date, booking.class_code);
         }
 
-        db.prepare("UPDATE bookings SET booking_status = 'FAILED' WHERE id = ?").run(booking.id);
+        await db.prepare("UPDATE bookings SET booking_status = 'FAILED' WHERE id = ?").run(booking.id);
         return { success: false, txnRef };
       }
 
       // If retrying from FAILED, re-check and deduct seats
       if (booking.booking_status === 'FAILED') {
-        const inv = db
+        const inv = await db
           .prepare('SELECT * FROM seat_inventory WHERE train_id = ? AND journey_date = ? AND class_code = ?')
           .get(booking.train_id, booking.journey_date, booking.class_code);
         if (!inv || inv.available_seats < passengerCount) {
@@ -296,33 +296,33 @@ router.post('/bookings/:pnr/pay', requireAuth, (req, res) => {
           err.status = 409;
           throw err;
         }
-        db.prepare('UPDATE seat_inventory SET available_seats = available_seats - ? WHERE id = ?').run(
+        await db.prepare('UPDATE seat_inventory SET available_seats = available_seats - ? WHERE id = ?').run(
           passengerCount,
           inv.id
         );
       }
 
-      db.prepare(
+      await db.prepare(
         `INSERT INTO payments (booking_id, amount, payment_method, transaction_ref, payment_status)
          VALUES (?, ?, ?, ?, 'PAID')`
       ).run(booking.id, booking.total_fare, paymentMethod, txnRef);
 
-      db.prepare("UPDATE bookings SET booking_status = 'CONFIRMED' WHERE id = ?").run(booking.id);
-      db.prepare("UPDATE passengers SET passenger_status = 'CONFIRMED' WHERE booking_id = ?").run(booking.id);
+      await db.prepare("UPDATE bookings SET booking_status = 'CONFIRMED' WHERE id = ?").run(booking.id);
+      await db.prepare("UPDATE passengers SET passenger_status = 'CONFIRMED' WHERE booking_id = ?").run(booking.id);
 
       return { success: true, txnRef };
     });
 
-    const fullBooking = getFullBookingByPnr(pnr);
+    const fullBooking = await getFullBookingByPnr(pnr);
     if (!result.success) {
-      logSystem('WARN', 'payment', `Simulated payment failed for PNR ${pnr} (${result.txnRef})`, req.user.id);
+      await logSystem('WARN', 'payment', `Simulated payment failed for PNR ${pnr} (${result.txnRef})`, req.user.id);
       return res.status(402).json({
         error: 'Demonstration payment failed or was declined. No amount was charged.',
         booking: fullBooking
       });
     }
 
-    logSystem('INFO', 'payment', `Simulated payment succeeded for PNR ${pnr} (${result.txnRef})`, req.user.id);
+    await logSystem('INFO', 'payment', `Simulated payment succeeded for PNR ${pnr} (${result.txnRef})`, req.user.id);
     return res.json({
       message: 'Payment successful! Your railway ticket is confirmed.',
       booking: fullBooking
@@ -334,23 +334,23 @@ router.post('/bookings/:pnr/pay', requireAuth, (req, res) => {
 });
 
 // Logged-in user's booking history
-router.get('/bookings/my', requireAuth, (req, res) => {
-  const rows = db
+router.get('/bookings/my', requireAuth, async (req, res) => {
+  const rows = await db
     .prepare('SELECT pnr FROM bookings WHERE user_id = ? ORDER BY id DESC')
     .all(req.user.id);
 
-  const bookings = rows.map((r) => getFullBookingByPnr(r.pnr));
+  const bookings = await Promise.all(rows.map((r) => getFullBookingByPnr(r.pnr)));
   return res.json({ bookings });
 });
 
 // PNR status lookup
-router.get('/bookings/pnr/:pnr', optionalAuth, (req, res) => {
+router.get('/bookings/pnr/:pnr', optionalAuth, async (req, res) => {
   const pnr = String(req.params.pnr).trim();
   if (!/^\d{10}$/.test(pnr)) {
     return res.status(400).json({ error: 'Invalid PNR format. PNR must be a 10-digit number.' });
   }
 
-  const booking = getFullBookingByPnr(pnr);
+  const booking = await getFullBookingByPnr(pnr);
   if (!booking) {
     return res.status(404).json({ error: `No reservation found with PNR ${pnr}.` });
   }
@@ -359,12 +359,12 @@ router.get('/bookings/pnr/:pnr', optionalAuth, (req, res) => {
 });
 
 // Cancel an eligible booking
-router.post('/bookings/:pnr/cancel', requireAuth, (req, res) => {
+router.post('/bookings/:pnr/cancel', requireAuth, async (req, res) => {
   const { pnr } = req.params;
 
   try {
-    withTransaction(() => {
-      const booking = db.prepare('SELECT * FROM bookings WHERE pnr = ?').get(pnr);
+    await withTransaction(async () => {
+      const booking = await db.prepare('SELECT * FROM bookings WHERE pnr = ?').get(pnr);
       if (!booking) {
         const err = new Error('Booking not found.');
         err.status = 404;
@@ -395,37 +395,37 @@ router.post('/bookings/:pnr/cancel', requireAuth, (req, res) => {
         throw err;
       }
 
-      const passengerCount = db
+      const passengerCount = (await db
         .prepare('SELECT COUNT(*) AS count FROM passengers WHERE booking_id = ?')
-        .get(booking.id).count;
+        .get(booking.id)).count;
 
       // Restore seats to inventory
-      db.prepare(
+      await db.prepare(
         'UPDATE seat_inventory SET available_seats = available_seats + ? WHERE train_id = ? AND journey_date = ? AND class_code = ?'
       ).run(passengerCount, booking.train_id, booking.journey_date, booking.class_code);
 
-      db.prepare(
+      await db.prepare(
         "UPDATE bookings SET booking_status = 'CANCELLED', cancelled_at = datetime('now') WHERE id = ?"
       ).run(booking.id);
 
-      db.prepare("UPDATE passengers SET passenger_status = 'CANCELLED' WHERE booking_id = ?").run(booking.id);
+      await db.prepare("UPDATE passengers SET passenger_status = 'CANCELLED' WHERE booking_id = ?").run(booking.id);
 
       // Record simulated refund if payment was PAID
-      const paidPayment = db
+      const paidPayment = await db
         .prepare("SELECT * FROM payments WHERE booking_id = ? AND payment_status = 'PAID' ORDER BY id DESC LIMIT 1")
         .get(booking.id);
 
       if (paidPayment) {
         const refundAmount = Math.round(paidPayment.amount * 0.9); // 10% simulated cancellation fee
-        db.prepare("UPDATE payments SET payment_status = 'REFUNDED', refund_amount = ? WHERE id = ?").run(
+        await db.prepare("UPDATE payments SET payment_status = 'REFUNDED', refund_amount = ? WHERE id = ?").run(
           refundAmount,
           paidPayment.id
         );
       }
     });
 
-    const fullBooking = getFullBookingByPnr(pnr);
-    logSystem('INFO', 'cancellation', `Booking cancelled PNR ${pnr}`, req.user.id);
+    const fullBooking = await getFullBookingByPnr(pnr);
+    await logSystem('INFO', 'cancellation', `Booking cancelled PNR ${pnr}`, req.user.id);
     return res.json({
       message: 'Ticket cancelled successfully. Seats have been released and simulated refund initiated.',
       booking: fullBooking

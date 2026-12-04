@@ -1,25 +1,72 @@
-import { DatabaseSync } from 'node:sqlite';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { createClient } from '@libsql/client';
 import path from 'node:path';
 import fs from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const dataDir = path.resolve(__dirname, '../../data');
-if (!fs.existsSync(dataDir)) {
+const dbPath = process.env.DB_PATH || path.join(dataDir, 'railway.db');
+const databaseUrl = process.env.TURSO_DATABASE_URL;
+const authToken = process.env.TURSO_AUTH_TOKEN;
+
+if (process.env.NODE_ENV === 'production' && (!databaseUrl || !authToken)) {
+  throw new Error('TURSO_DATABASE_URL and TURSO_AUTH_TOKEN must be set in production.');
+}
+
+if (!databaseUrl && !fs.existsSync(dataDir)) {
   fs.mkdirSync(dataDir, { recursive: true });
 }
 
-const dbPath = process.env.DB_PATH || path.join(dataDir, 'railway.db');
-const db = new DatabaseSync(dbPath);
+const client = createClient(
+  databaseUrl
+    ? { url: databaseUrl, authToken }
+    : { url: pathToFileURL(dbPath).href }
+);
+const transactionContext = new AsyncLocalStorage();
 
-// Enable foreign keys and WAL mode for reliability
-db.exec('PRAGMA foreign_keys = ON;');
-db.exec('PRAGMA journal_mode = WAL;');
+function activeClient() {
+  return transactionContext.getStore() || client;
+}
 
-export function initSchema() {
-  db.exec(`
+function normalizeValue(value) {
+  return typeof value === 'bigint' ? Number(value) : value;
+}
+
+function toRow(result, row) {
+  if (!row) return null;
+  return Object.fromEntries(
+    result.columns.map((column, index) => [column, normalizeValue(row[index])])
+  );
+}
+
+const db = {
+  prepare(sql) {
+    return {
+      async get(...args) {
+        const result = await activeClient().execute({ sql, args });
+        return toRow(result, result.rows[0]);
+      },
+      async all(...args) {
+        const result = await activeClient().execute({ sql, args });
+        return result.rows.map((row) => toRow(result, row));
+      },
+      async run(...args) {
+        const result = await activeClient().execute({ sql, args });
+        return {
+          lastInsertRowid: result.lastInsertRowid == null ? null : Number(result.lastInsertRowid),
+          changes: Number(result.rowsAffected)
+        };
+      }
+    };
+  }
+};
+
+export async function initSchema() {
+  await client.execute('PRAGMA foreign_keys = ON;');
+  await client.executeMultiple(`
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
@@ -132,27 +179,34 @@ export function initSchema() {
   `);
 }
 
-export function logSystem(level, module, message, userId = null) {
+export async function logSystem(level, module, message, userId = null) {
   try {
-    const stmt = db.prepare(
+    await db.prepare(
       'INSERT INTO system_logs (level, module, message, user_id) VALUES (?, ?, ?, ?)'
-    );
-    stmt.run(level, module, message, userId);
+    ).run(level, module, message, userId);
   } catch (err) {
     console.error('Failed to write system log:', err);
   }
 }
 
-export function withTransaction(fn) {
-  db.exec('BEGIN IMMEDIATE;');
+export async function withTransaction(fn) {
+  const transaction = await client.transaction('write');
   try {
-    const result = fn();
-    db.exec('COMMIT;');
+    const result = await transactionContext.run(transaction, fn);
+    await transaction.commit();
     return result;
   } catch (err) {
-    db.exec('ROLLBACK;');
+    try {
+      await transaction.rollback();
+    } catch (rollbackError) {
+      console.error('Failed to roll back database transaction:', rollbackError);
+    }
     throw err;
   }
+}
+
+export async function closeDatabase() {
+  await client.close();
 }
 
 export default db;

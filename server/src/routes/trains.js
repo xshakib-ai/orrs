@@ -10,13 +10,13 @@ import {
 const router = express.Router();
 
 // List all stations
-router.get('/stations', (_req, res) => {
-  const stations = db.prepare('SELECT id, code, name, city, state FROM stations ORDER BY city, name').all();
+router.get('/stations', async (_req, res) => {
+  const stations = await db.prepare('SELECT id, code, name, city, state FROM stations ORDER BY city, name').all();
   res.json({ stations });
 });
 
 // Search trains between source and destination on a given date
-router.get('/trains/search', (req, res) => {
+router.get('/trains/search', async (req, res) => {
   const { source, destination, date } = req.query;
 
   if (!source || !destination || !date) {
@@ -34,8 +34,8 @@ router.get('/trains/search', (req, res) => {
     return res.status(400).json({ error: 'Please select a valid journey date (today or a future date).' });
   }
 
-  const srcStation = db.prepare('SELECT * FROM stations WHERE code = ?').get(srcCode);
-  const destStation = db.prepare('SELECT * FROM stations WHERE code = ?').get(destCode);
+  const srcStation = await db.prepare('SELECT * FROM stations WHERE code = ?').get(srcCode);
+  const destStation = await db.prepare('SELECT * FROM stations WHERE code = ?').get(destCode);
 
   if (!srcStation || !destStation) {
     return res.status(404).json({ error: 'Selected source or destination station was not found.' });
@@ -43,7 +43,7 @@ router.get('/trains/search', (req, res) => {
 
   const dayShort = getDayOfWeekShort(String(date));
 
-  const matchingRows = db
+  const matchingRows = await db
     .prepare(
       `
       SELECT
@@ -79,25 +79,26 @@ router.get('/trains/search', (req, res) => {
     const distanceKm = row.dest_distance - row.src_distance;
     const duration = calculateDuration(row.departure_time, row.dep_day, row.arrival_time, row.arr_day);
 
-    const classes = db
+    const classes = await db
       .prepare('SELECT class_code, class_name, total_seats, base_fare, fare_per_km FROM train_classes WHERE train_id = ?')
       .all(row.id);
 
-    const classesWithAvailability = classes.map((cls) => {
-      const inv = db
+    const classesWithAvailability = [];
+    for (const cls of classes) {
+      const inv = await db
         .prepare(
           'SELECT available_seats FROM seat_inventory WHERE train_id = ? AND journey_date = ? AND class_code = ?'
         )
         .get(row.id, String(date), cls.class_code);
 
-      return {
+      classesWithAvailability.push({
         class_code: cls.class_code,
         class_name: cls.class_name,
         total_seats: cls.total_seats,
         available_seats: inv ? inv.available_seats : cls.total_seats,
         fare: calculateFare(cls.base_fare, cls.fare_per_km, distanceKm)
-      };
-    });
+      });
+    }
 
     trains.push({
       id: row.id,
@@ -127,17 +128,17 @@ router.get('/trains/search', (req, res) => {
 });
 
 // View full schedule and route for a train
-router.get('/trains/:id/schedule', (req, res) => {
+router.get('/trains/:id/schedule', async (req, res) => {
   const trainId = Number(req.params.id);
   const train = Number.isInteger(trainId)
-    ? db.prepare('SELECT * FROM trains WHERE id = ?').get(trainId)
-    : db.prepare('SELECT * FROM trains WHERE train_number = ?').get(req.params.id);
+    ? await db.prepare('SELECT * FROM trains WHERE id = ?').get(trainId)
+    : await db.prepare('SELECT * FROM trains WHERE train_number = ?').get(req.params.id);
 
   if (!train) {
     return res.status(404).json({ error: 'Train not found.' });
   }
 
-  const stops = db
+  const stops = await db
     .prepare(
       `
       SELECT ts.stop_order, ts.arrival_time, ts.departure_time, ts.day_number, ts.distance_km,
@@ -150,7 +151,7 @@ router.get('/trains/:id/schedule', (req, res) => {
     )
     .all(train.id);
 
-  const classes = db
+  const classes = await db
     .prepare('SELECT class_code, class_name, total_seats, base_fare, fare_per_km FROM train_classes WHERE train_id = ?')
     .all(train.id);
 
@@ -165,7 +166,7 @@ router.get('/trains/:id/schedule', (req, res) => {
 });
 
 // Check availability & fare for a specific train, route, date, and class
-router.get('/trains/:id/availability', (req, res) => {
+router.get('/trains/:id/availability', async (req, res) => {
   const trainId = Number(req.params.id);
   const { source, destination, date, classCode } = req.query;
 
@@ -177,21 +178,21 @@ router.get('/trains/:id/availability', (req, res) => {
     return res.status(400).json({ error: 'Invalid journey date.' });
   }
 
-  const train = db.prepare('SELECT * FROM trains WHERE id = ? AND is_active = 1').get(trainId);
+  const train = await db.prepare('SELECT * FROM trains WHERE id = ? AND is_active = 1').get(trainId);
   if (!train) {
     return res.status(404).json({ error: 'Train not found or inactive.' });
   }
 
-  const srcStation = db.prepare('SELECT * FROM stations WHERE code = ?').get(String(source).toUpperCase());
-  const destStation = db.prepare('SELECT * FROM stations WHERE code = ?').get(String(destination).toUpperCase());
+  const srcStation = await db.prepare('SELECT * FROM stations WHERE code = ?').get(String(source).toUpperCase());
+  const destStation = await db.prepare('SELECT * FROM stations WHERE code = ?').get(String(destination).toUpperCase());
   if (!srcStation || !destStation) {
     return res.status(404).json({ error: 'Invalid source or destination station.' });
   }
 
-  const s1 = db
+  const s1 = await db
     .prepare('SELECT * FROM train_stops WHERE train_id = ? AND station_id = ?')
     .get(train.id, srcStation.id);
-  const s2 = db
+  const s2 = await db
     .prepare('SELECT * FROM train_stops WHERE train_id = ? AND station_id = ?')
     .get(train.id, destStation.id);
 
@@ -199,14 +200,14 @@ router.get('/trains/:id/availability', (req, res) => {
     return res.status(400).json({ error: 'This train does not operate on the selected route direction.' });
   }
 
-  const cls = db
+  const cls = await db
     .prepare('SELECT * FROM train_classes WHERE train_id = ? AND class_code = ?')
     .get(train.id, String(classCode).toUpperCase());
   if (!cls) {
     return res.status(404).json({ error: 'Selected travel class is not available on this train.' });
   }
 
-  const inv = db
+  const inv = await db
     .prepare('SELECT available_seats FROM seat_inventory WHERE train_id = ? AND journey_date = ? AND class_code = ?')
     .get(train.id, String(date), cls.class_code);
 

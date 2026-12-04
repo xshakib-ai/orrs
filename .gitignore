@@ -8,5 +8,6 @@ pnpm-debug.log*
 .env
 .env.*
 !.env.example
+.vercel/
 server/data/*.db
 server/data/*.db-*

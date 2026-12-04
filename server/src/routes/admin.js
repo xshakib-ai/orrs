@@ -7,43 +7,45 @@ const router = express.Router();
 router.use(requireAuth, requireAdmin);
 
 // Dashboard stats
-router.get('/stats', (_req, res) => {
-  const totalUsers = db.prepare('SELECT COUNT(*) AS count FROM users').get().count;
-  const totalTrains = db.prepare('SELECT COUNT(*) AS count FROM trains').get().count;
-  const totalStations = db.prepare('SELECT COUNT(*) AS count FROM stations').get().count;
-  const totalBookings = db.prepare('SELECT COUNT(*) AS count FROM bookings').get().count;
-  const confirmedBookings = db
-    .prepare("SELECT COUNT(*) AS count FROM bookings WHERE booking_status = 'CONFIRMED'")
-    .get().count;
-  const revenue = db
-    .prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE payment_status = 'PAID'")
-    .get().total;
+router.get('/stats', async (_req, res) => {
+  const [users, trains, stations, bookings, confirmed, revenueResult] = await Promise.all([
+    db.prepare('SELECT COUNT(*) AS count FROM users').get(),
+    db.prepare('SELECT COUNT(*) AS count FROM trains').get(),
+    db.prepare('SELECT COUNT(*) AS count FROM stations').get(),
+    db.prepare('SELECT COUNT(*) AS count FROM bookings').get(),
+    db
+      .prepare("SELECT COUNT(*) AS count FROM bookings WHERE booking_status = 'CONFIRMED'")
+      .get(),
+    db
+      .prepare("SELECT COALESCE(SUM(amount), 0) AS total FROM payments WHERE payment_status = 'PAID'")
+      .get()
+  ]);
 
   res.json({
     stats: {
-      totalUsers,
-      totalTrains,
-      totalStations,
-      totalBookings,
-      confirmedBookings,
-      revenue
+      totalUsers: users.count,
+      totalTrains: trains.count,
+      totalStations: stations.count,
+      totalBookings: bookings.count,
+      confirmedBookings: confirmed.count,
+      revenue: revenueResult.total
     }
   });
 });
 
 // User Management
-router.get('/users', (_req, res) => {
-  const users = db
+router.get('/users', async (_req, res) => {
+  const users = await db
     .prepare('SELECT id, name, email, mobile, role, is_active, created_at FROM users ORDER BY id DESC')
     .all();
   res.json({ users });
 });
 
-router.patch('/users/:id', (req, res) => {
+router.patch('/users/:id', async (req, res) => {
   const userId = Number(req.params.id);
   const { role, is_active } = req.body || {};
 
-  const target = db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+  const target = await db.prepare('SELECT * FROM users WHERE id = ?').get(userId);
   if (!target) {
     return res.status(404).json({ error: 'User not found.' });
   }
@@ -55,41 +57,41 @@ router.patch('/users/:id', (req, res) => {
   const nextRole = role && ['passenger', 'admin'].includes(role) ? role : target.role;
   const nextActive = typeof is_active === 'number' || typeof is_active === 'boolean' ? (is_active ? 1 : 0) : target.is_active;
 
-  db.prepare('UPDATE users SET role = ?, is_active = ? WHERE id = ?').run(nextRole, nextActive, userId);
-  const updated = db
+  await db.prepare('UPDATE users SET role = ?, is_active = ? WHERE id = ?').run(nextRole, nextActive, userId);
+  const updated = await db
     .prepare('SELECT id, name, email, mobile, role, is_active, created_at FROM users WHERE id = ?')
     .get(userId);
 
-  logSystem('INFO', 'admin', `Updated user #${userId} (role=${nextRole}, active=${nextActive})`, req.user.id);
+  await logSystem('INFO', 'admin', `Updated user #${userId} (role=${nextRole}, active=${nextActive})`, req.user.id);
   res.json({ message: 'User account updated.', user: updated });
 });
 
 // Station Management
-router.post('/stations', (req, res) => {
+router.post('/stations', async (req, res) => {
   const { code, name, city, state } = req.body || {};
   if (!code || !name || !city || !state) {
     return res.status(400).json({ error: 'Station code, name, city, and state are required.' });
   }
   const codeNorm = String(code).trim().toUpperCase();
-  const existing = db.prepare('SELECT id FROM stations WHERE code = ?').get(codeNorm);
+  const existing = await db.prepare('SELECT id FROM stations WHERE code = ?').get(codeNorm);
   if (existing) {
     return res.status(409).json({ error: `Station with code ${codeNorm} already exists.` });
   }
 
-  const result = db
+  const result = await db
     .prepare('INSERT INTO stations (code, name, city, state) VALUES (?, ?, ?, ?)')
     .run(codeNorm, name.trim(), city.trim(), state.trim());
 
-  const station = db.prepare('SELECT * FROM stations WHERE id = ?').get(Number(result.lastInsertRowid));
-  logSystem('INFO', 'admin', `Added station ${codeNorm} (${name.trim()})`, req.user.id);
+  const station = await db.prepare('SELECT * FROM stations WHERE id = ?').get(result.lastInsertRowid);
+  await logSystem('INFO', 'admin', `Added station ${codeNorm} (${name.trim()})`, req.user.id);
   res.status(201).json({ message: 'Station added.', station });
 });
 
 // Train Management: list all trains with stops and classes
-router.get('/trains', (_req, res) => {
-  const trains = db.prepare('SELECT * FROM trains ORDER BY train_number').all();
-  const detailed = trains.map((t) => {
-    const stops = db
+router.get('/trains', async (_req, res) => {
+  const trains = await db.prepare('SELECT * FROM trains ORDER BY train_number').all();
+  const detailed = await Promise.all(trains.map(async (t) => {
+    const stops = await db
       .prepare(
         `SELECT ts.*, st.code, st.name, st.city
          FROM train_stops ts
@@ -99,15 +101,15 @@ router.get('/trains', (_req, res) => {
       )
       .all(t.id);
 
-    const classes = db.prepare('SELECT * FROM train_classes WHERE train_id = ?').all(t.id);
+    const classes = await db.prepare('SELECT * FROM train_classes WHERE train_id = ?').all(t.id);
     return { ...t, stops, classes };
-  });
+  }));
 
   res.json({ trains: detailed });
 });
 
 // Create a new train with stops & classes
-router.post('/trains', (req, res) => {
+router.post('/trains', async (req, res) => {
   const { train_number, train_name, train_type, running_days, stops, classes } = req.body || {};
 
   if (!train_number || !train_name || !Array.isArray(stops) || stops.length < 2 || !Array.isArray(classes) || classes.length === 0) {
@@ -117,13 +119,13 @@ router.post('/trains', (req, res) => {
   }
 
   const numNorm = String(train_number).trim();
-  if (db.prepare('SELECT id FROM trains WHERE train_number = ?').get(numNorm)) {
+  if (await db.prepare('SELECT id FROM trains WHERE train_number = ?').get(numNorm)) {
     return res.status(409).json({ error: `Train number ${numNorm} already exists.` });
   }
 
   try {
-    const trainId = withTransaction(() => {
-      const resTrain = db
+    const trainId = await withTransaction(async () => {
+      const resTrain = await db
         .prepare('INSERT INTO trains (train_number, train_name, train_type, running_days, is_active) VALUES (?, ?, ?, ?, 1)')
         .run(
           numNorm,
@@ -136,12 +138,12 @@ router.post('/trains', (req, res) => {
       const insertStop = db.prepare(
         'INSERT INTO train_stops (train_id, station_id, stop_order, arrival_time, departure_time, day_number, distance_km) VALUES (?, ?, ?, ?, ?, ?, ?)'
       );
-      stops.forEach((s, idx) => {
-        const station = db.prepare('SELECT id FROM stations WHERE code = ?').get(String(s.station_code).toUpperCase());
+      for (const [idx, s] of stops.entries()) {
+        const station = await db.prepare('SELECT id FROM stations WHERE code = ?').get(String(s.station_code).toUpperCase());
         if (!station) {
           throw new Error(`Station code ${s.station_code} not found.`);
         }
-        insertStop.run(
+        await insertStop.run(
           id,
           station.id,
           idx + 1,
@@ -150,13 +152,13 @@ router.post('/trains', (req, res) => {
           Number(s.day_number) || 1,
           Number(s.distance_km) || 0
         );
-      });
+      }
 
       const insertClass = db.prepare(
         'INSERT INTO train_classes (train_id, class_code, class_name, total_seats, base_fare, fare_per_km) VALUES (?, ?, ?, ?, ?, ?)'
       );
       for (const c of classes) {
-        insertClass.run(
+        await insertClass.run(
           id,
           String(c.class_code).trim().toUpperCase(),
           String(c.class_name).trim(),
@@ -169,8 +171,8 @@ router.post('/trains', (req, res) => {
       return id;
     });
 
-    logSystem('INFO', 'admin', `Created train ${numNorm} - ${train_name}`, req.user.id);
-    const created = db.prepare('SELECT * FROM trains WHERE id = ?').get(trainId);
+    await logSystem('INFO', 'admin', `Created train ${numNorm} - ${train_name}`, req.user.id);
+    const created = await db.prepare('SELECT * FROM trains WHERE id = ?').get(trainId);
     res.status(201).json({ message: 'Train created successfully.', train: created });
   } catch (err) {
     res.status(400).json({ error: err.message || 'Failed to create train.' });
@@ -178,9 +180,9 @@ router.post('/trains', (req, res) => {
 });
 
 // Update train basic info / status / fares
-router.put('/trains/:id', (req, res) => {
+router.put('/trains/:id', async (req, res) => {
   const trainId = Number(req.params.id);
-  const existing = db.prepare('SELECT * FROM trains WHERE id = ?').get(trainId);
+  const existing = await db.prepare('SELECT * FROM trains WHERE id = ?').get(trainId);
   if (!existing) {
     return res.status(404).json({ error: 'Train not found.' });
   }
@@ -188,8 +190,8 @@ router.put('/trains/:id', (req, res) => {
   const { train_name, train_type, running_days, is_active, classes } = req.body || {};
 
   try {
-    withTransaction(() => {
-      db.prepare(
+    await withTransaction(async () => {
+      await db.prepare(
         'UPDATE trains SET train_name = ?, train_type = ?, running_days = ?, is_active = ? WHERE id = ?'
       ).run(
         train_name ? String(train_name).trim() : existing.train_name,
@@ -201,14 +203,14 @@ router.put('/trains/:id', (req, res) => {
 
       if (Array.isArray(classes)) {
         for (const c of classes) {
-          db.prepare(
+          await db.prepare(
             'UPDATE train_classes SET total_seats = ?, base_fare = ?, fare_per_km = ? WHERE train_id = ? AND class_code = ?'
           ).run(Number(c.total_seats), Number(c.base_fare), Number(c.fare_per_km), trainId, c.class_code);
         }
       }
     });
 
-    logSystem('INFO', 'admin', `Updated train #${trainId}`, req.user.id);
+    await logSystem('INFO', 'admin', `Updated train #${trainId}`, req.user.id);
     res.json({ message: 'Train updated successfully.' });
   } catch (err) {
     res.status(400).json({ error: err.message || 'Failed to update train.' });
@@ -216,28 +218,28 @@ router.put('/trains/:id', (req, res) => {
 });
 
 // Delete train (only if no bookings exist; otherwise deactivate)
-router.delete('/trains/:id', (req, res) => {
+router.delete('/trains/:id', async (req, res) => {
   const trainId = Number(req.params.id);
-  const train = db.prepare('SELECT * FROM trains WHERE id = ?').get(trainId);
+  const train = await db.prepare('SELECT * FROM trains WHERE id = ?').get(trainId);
   if (!train) {
     return res.status(404).json({ error: 'Train not found.' });
   }
 
-  const bookingCount = db.prepare('SELECT COUNT(*) AS count FROM bookings WHERE train_id = ?').get(trainId).count;
+  const bookingCount = (await db.prepare('SELECT COUNT(*) AS count FROM bookings WHERE train_id = ?').get(trainId)).count;
   if (bookingCount > 0) {
-    db.prepare('UPDATE trains SET is_active = 0 WHERE id = ?').run(trainId);
-    logSystem('INFO', 'admin', `Deactivated train ${train.train_number} (has existing bookings)`, req.user.id);
+    await db.prepare('UPDATE trains SET is_active = 0 WHERE id = ?').run(trainId);
+    await logSystem('INFO', 'admin', `Deactivated train ${train.train_number} (has existing bookings)`, req.user.id);
     return res.json({ message: 'Train has existing bookings, so it has been deactivated instead of deleted.' });
   }
 
-  db.prepare('DELETE FROM trains WHERE id = ?').run(trainId);
-  logSystem('INFO', 'admin', `Deleted train ${train.train_number}`, req.user.id);
+  await db.prepare('DELETE FROM trains WHERE id = ?').run(trainId);
+  await logSystem('INFO', 'admin', `Deleted train ${train.train_number}`, req.user.id);
   res.json({ message: 'Train deleted successfully.' });
 });
 
 // All bookings overview
-router.get('/bookings', (_req, res) => {
-  const bookings = db
+router.get('/bookings', async (_req, res) => {
+  const bookings = await db
     .prepare(
       `SELECT b.*, t.train_number, t.train_name,
               s1.code AS source_code, s2.code AS dest_code,
@@ -256,8 +258,8 @@ router.get('/bookings', (_req, res) => {
 });
 
 // System monitoring logs
-router.get('/logs', (_req, res) => {
-  const logs = db
+router.get('/logs', async (_req, res) => {
+  const logs = await db
     .prepare('SELECT * FROM system_logs ORDER BY id DESC LIMIT 100')
     .all();
   res.json({ logs });

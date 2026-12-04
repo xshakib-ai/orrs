@@ -1,25 +1,41 @@
 import bcrypt from 'bcryptjs';
-import db, { initSchema, logSystem } from './database.js';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import db, { initSchema, withTransaction } from './database.js';
 
-export function seedDatabase() {
-  initSchema();
+export async function seedDatabase() {
+  await initSchema();
+  await withTransaction(seedData);
+}
 
-  const existingUsers = db.prepare('SELECT COUNT(*) as count FROM users').get();
-  if (existingUsers.count > 0) {
-    return;
-  }
+async function seedData() {
+  const existingUsers = await db.prepare('SELECT COUNT(*) as count FROM users').get();
+  if (existingUsers.count > 0) return;
 
   console.log('Seeding Railway Reservation System database...');
 
   // 1. Seed Users (Admin + Sample Passenger)
-  const adminHash = bcrypt.hashSync('Admin@123', 10);
-  const passengerHash = bcrypt.hashSync('Passenger@123', 10);
-
   const insertUser = db.prepare(
     'INSERT INTO users (name, email, mobile, password_hash, role, is_active) VALUES (?, ?, ?, ?, ?, 1)'
   );
-  insertUser.run('Shakti Kumar (Admin)', 'admin@railway.demo', '9876543210', adminHash, 'admin');
-  insertUser.run('Anand Kishor', 'passenger@railway.demo', '9876501234', passengerHash, 'passenger');
+  const isRemoteDatabase = Boolean(process.env.TURSO_DATABASE_URL);
+  const adminEmail = process.env.ADMIN_EMAIL || (isRemoteDatabase ? '' : 'admin@railway.demo');
+  const adminPassword = process.env.ADMIN_PASSWORD || (isRemoteDatabase ? '' : 'Admin@123');
+  if (!adminEmail || !adminPassword) {
+    throw new Error('ADMIN_EMAIL and ADMIN_PASSWORD must be set when seeding a remote database.');
+  }
+  const adminHash = bcrypt.hashSync(adminPassword, 10);
+  await insertUser.run(
+    process.env.ADMIN_NAME || 'Administrator',
+    adminEmail.trim().toLowerCase(),
+    process.env.ADMIN_MOBILE || '0000000000',
+    adminHash,
+    'admin'
+  );
+  if (!isRemoteDatabase) {
+    const passengerHash = bcrypt.hashSync('Passenger@123', 10);
+    await insertUser.run('Anand Kishor', 'passenger@railway.demo', '9876501234', passengerHash, 'passenger');
+  }
 
   // 2. Seed Major Indian Railway Stations
   const stationsData = [
@@ -44,7 +60,7 @@ export function seedDatabase() {
   );
   const stationIdByCode = {};
   for (const [code, name, city, state] of stationsData) {
-    const res = insertStation.run(code, name, city, state);
+    const res = await insertStation.run(code, name, city, state);
     stationIdByCode[code] = Number(res.lastInsertRowid);
   }
 
@@ -201,11 +217,11 @@ export function seedDatabase() {
   );
 
   for (const t of trainsData) {
-    const res = insertTrain.run(t.train_number, t.train_name, t.train_type, t.running_days);
+    const res = await insertTrain.run(t.train_number, t.train_name, t.train_type, t.running_days);
     const trainId = Number(res.lastInsertRowid);
 
-    t.stops.forEach((s, idx) => {
-      insertStop.run(
+    for (const [idx, s] of t.stops.entries()) {
+      await insertStop.run(
         trainId,
         stationIdByCode[s.code],
         idx + 1,
@@ -214,12 +230,18 @@ export function seedDatabase() {
         s.day,
         s.dist
       );
-    });
+    }
 
     for (const c of t.classes) {
-      insertClass.run(trainId, c.code, c.name, c.seats, c.base, c.perKm);
+      await insertClass.run(trainId, c.code, c.name, c.seats, c.base, c.perKm);
     }
   }
 
-  logSystem('INFO', 'seed', 'Initial database seeded with stations, trains, schedules, and demo accounts.');
+  await db.prepare(
+    'INSERT INTO system_logs (level, module, message) VALUES (?, ?, ?)'
+  ).run('INFO', 'seed', 'Initial database seeded with stations, trains, schedules, and administrator account.');
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await seedDatabase();
 }

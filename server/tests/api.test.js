@@ -9,6 +9,7 @@ const tmpDb = path.join(os.tmpdir(), `railway-test-${Date.now()}.db`);
 process.env.DB_PATH = tmpDb;
 
 const { createApp } = await import('../src/index.js');
+const { closeDatabase } = await import('../src/db/database.js');
 
 let server;
 let baseUrl;
@@ -25,7 +26,7 @@ function todayDateStr() {
 }
 
 test.before(async () => {
-  const app = createApp();
+  const app = await createApp();
   await new Promise((resolve) => {
     server = app.listen(0, () => {
       const { port } = server.address();
@@ -39,6 +40,7 @@ test.after(async () => {
   if (server) {
     await new Promise((resolve) => server.close(resolve));
   }
+  await closeDatabase();
   for (const suffix of ['', '-wal', '-shm']) {
     if (fs.existsSync(tmpDb + suffix)) {
       try {

@@ -1,10 +1,11 @@
+import 'express-async-errors';
 import express from 'express';
 import cors from 'cors';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { seedDatabase } from './db/seed.js';
-import { logSystem } from './db/database.js';
+import { initSchema, logSystem } from './db/database.js';
 import authRoutes from './routes/auth.js';
 import trainRoutes from './routes/trains.js';
 import bookingRoutes from './routes/bookings.js';
@@ -13,8 +14,12 @@ import adminRoutes from './routes/admin.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export function createApp() {
-  seedDatabase();
+export async function createApp({ seed = true } = {}) {
+  if (seed) {
+    await seedDatabase();
+  } else {
+    await initSchema();
+  }
 
   const app = express();
   app.use(cors());
@@ -40,9 +45,9 @@ export function createApp() {
   }
 
   // Global error handler
-  app.use((err, _req, res, _next) => {
+  app.use(async (err, _req, res, _next) => {
     console.error('Unhandled server error:', err);
-    logSystem('ERROR', 'server', err.message || 'Unhandled error');
+    await logSystem('ERROR', 'server', err.message || 'Unhandled error');
     res.status(500).json({ error: 'An unexpected server error occurred. Please try again.' });
   });
 
@@ -52,7 +57,7 @@ export function createApp() {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isMain) {
   const PORT = process.env.PORT || 5000;
-  const app = createApp();
+  const app = await createApp();
   app.listen(PORT, () => {
     console.log(`Railway Reservation Server running on http://localhost:${PORT}`);
   });

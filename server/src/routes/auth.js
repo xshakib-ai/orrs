@@ -5,7 +5,7 @@ import { requireAuth, signToken } from '../middleware/auth.js';
 
 const router = express.Router();
 
-router.post('/register', (req, res) => {
+router.post('/register', async (req, res) => {
   const { name, email, mobile, password } = req.body || {};
 
   if (!name || !name.trim() || !email || !email.trim() || !mobile || !mobile.trim() || !password) {
@@ -25,22 +25,22 @@ router.post('/register', (req, res) => {
     return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
   }
 
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(emailNorm);
+  const existing = await db.prepare('SELECT id FROM users WHERE email = ?').get(emailNorm);
   if (existing) {
     return res.status(409).json({ error: 'An account with this email address already exists.' });
   }
 
   const passwordHash = bcrypt.hashSync(password, 10);
-  const result = db
+  const result = await db
     .prepare('INSERT INTO users (name, email, mobile, password_hash, role, is_active) VALUES (?, ?, ?, ?, ?, 1)')
     .run(name.trim(), emailNorm, mobile.trim(), passwordHash, 'passenger');
 
-  const user = db
+  const user = await db
     .prepare('SELECT id, name, email, mobile, role, is_active, created_at FROM users WHERE id = ?')
-    .get(Number(result.lastInsertRowid));
+    .get(result.lastInsertRowid);
 
   const token = signToken(user);
-  logSystem('INFO', 'auth', `New passenger registered: ${emailNorm}`, user.id);
+  await logSystem('INFO', 'auth', `New passenger registered: ${emailNorm}`, user.id);
 
   return res.status(201).json({
     message: 'Account created successfully.',
@@ -49,17 +49,17 @@ router.post('/register', (req, res) => {
   });
 });
 
-router.post('/login', (req, res) => {
+router.post('/login', async (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) {
     return res.status(400).json({ error: 'Email and password are required.' });
   }
 
   const emailNorm = email.trim().toLowerCase();
-  const user = db.prepare('SELECT * FROM users WHERE email = ?').get(emailNorm);
+  const user = await db.prepare('SELECT * FROM users WHERE email = ?').get(emailNorm);
 
   if (!user || !bcrypt.compareSync(password, user.password_hash)) {
-    logSystem('WARN', 'auth', `Failed login attempt for ${emailNorm}`);
+    await logSystem('WARN', 'auth', `Failed login attempt for ${emailNorm}`);
     return res.status(401).json({ error: 'Incorrect email address or password.' });
   }
 
@@ -78,7 +78,7 @@ router.post('/login', (req, res) => {
     created_at: user.created_at
   };
 
-  logSystem('INFO', 'auth', `User logged in: ${emailNorm}`, user.id);
+  await logSystem('INFO', 'auth', `User logged in: ${emailNorm}`, user.id);
   return res.json({ message: 'Login successful.', token, user: safeUser });
 });
 

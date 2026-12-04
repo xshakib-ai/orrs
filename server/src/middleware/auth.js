@@ -22,44 +22,45 @@ export function signToken(user) {
   );
 }
 
-export function requireAuth(req, res, next) {
+export async function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return res.status(401).json({ error: 'Authentication required. Please log in.' });
   }
 
   const token = authHeader.slice(7);
+  let payload;
   try {
-    const payload = jwt.verify(token, JWT_SECRET);
-    const user = db.prepare('SELECT id, name, email, mobile, role, is_active FROM users WHERE id = ?').get(payload.id);
-    if (!user) {
-      return res.status(401).json({ error: 'User account not found.' });
-    }
-    if (!user.is_active) {
-      return res.status(403).json({ error: 'Your account has been disabled by an administrator.' });
-    }
-    req.user = user;
-    next();
+    payload = jwt.verify(token, JWT_SECRET);
   } catch {
     return res.status(401).json({ error: 'Invalid or expired session. Please log in again.' });
   }
+
+  const user = await db.prepare('SELECT id, name, email, mobile, role, is_active FROM users WHERE id = ?').get(payload.id);
+  if (!user) {
+    return res.status(401).json({ error: 'User account not found.' });
+  }
+  if (!user.is_active) {
+    return res.status(403).json({ error: 'Your account has been disabled by an administrator.' });
+  }
+  req.user = user;
+  next();
 }
 
-export function optionalAuth(req, res, next) {
+export async function optionalAuth(req, res, next) {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return next();
   }
   const token = authHeader.slice(7);
+  let payload;
   try {
-    const payload = jwt.verify(token, JWT_SECRET);
-    const user = db.prepare('SELECT id, name, email, mobile, role, is_active FROM users WHERE id = ?').get(payload.id);
-    if (user && user.is_active) {
-      req.user = user;
-    }
+    payload = jwt.verify(token, JWT_SECRET);
   } catch {
-    // ignore invalid optional token
+    return next();
   }
+  const user = await db.prepare('SELECT id, name, email, mobile, role, is_active FROM users WHERE id = ?').get(payload.id);
+  if (user && user.is_active) req.user = user;
   next();
 }
 
