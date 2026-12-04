@@ -3,7 +3,23 @@
   "outputDirectory": "client/dist",
   "rewrites": [
     {
-      "source": "/(.*)",
+      "source": "/auth",
+      "destination": "/"
+    },
+    {
+      "source": "/pnr",
+      "destination": "/"
+    },
+    {
+      "source": "/book",
+      "destination": "/"
+    },
+    {
+      "source": "/bookings",
+      "destination": "/"
+    },
+    {
+      "source": "/admin",
       "destination": "/"
     }
   ]

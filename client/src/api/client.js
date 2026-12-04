@@ -28,7 +28,12 @@ export async function apiRequest(path, options = {}) {
     headers
   });
 
-  const data = await res.json().catch(() => ({}));
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.toLowerCase().includes('application/json')) {
+    throw new Error('The server returned a non-JSON response.');
+  }
+
+  const data = await res.json();
   if (!res.ok) {
     const err = new Error(data.error || `Request failed (${res.status})`);
     err.status = res.status;
