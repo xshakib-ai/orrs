@@ -1,0 +1,13 @@
+{
+  "name": "online-railway-reservation-system",
+  "version": "1.0.0",
+  "description": "Online Railway Reservation System built with React, Node.js, Express.js, and SQLite",
+  "private": true,
+  "scripts": {
+    "dev:server": "npm --prefix server run dev",
+    "dev:client": "npm --prefix client run dev",
+    "build:client": "npm --prefix client run build",
+    "start": "npm --prefix server start",
+    "test:api": "node server/tests/api.test.js"
+  }
+}
